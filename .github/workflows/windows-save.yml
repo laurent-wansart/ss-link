@@ -1,0 +1,71 @@
+# Throwaway check, only on the fork: where the published Windows app keeps the first save of a 3DS game.
+# There are no games here: the programs it opens are made by check/cartridge.mjs.
+name: Windows save check
+
+on:
+  push:
+    branches: [check/windows-save]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Windows
+        shell: pwsh
+        run: (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List | Out-String).Trim()
+
+      # The same software Vulkan that core-azahar.yml uses to try the 3DS core: these machines have no graphics card.
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-mesa mingw-w64-ucrt-x86_64-vulkan-loader
+      - name: Software Vulkan
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        shell: pwsh
+        run: |
+          $ucrt = Join-Path $env:MSYS2_ROOT 'ucrt64'
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name (Join-Path $ucrt 'share\vulkan\icd.d\lvp_icd.x86_64.json') -Value 0 -PropertyType DWord | Out-Null
+          Join-Path $ucrt 'bin' >> $env:GITHUB_PATH
+
+      - name: No statistics from this test
+        shell: pwsh
+        run: Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 eu.i.posthog.com"
+
+      - name: Install the published app
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.17.0 --repo SamuelFriasNieto/ss-link --pattern ss-link-Setup.exe --dir setup
+          Start-Process (Resolve-Path setup/ss-link-Setup.exe) -ArgumentList '--silent'
+          $exe = "$env:LOCALAPPDATA\sslink\app-0.17.0\ss-link.exe"
+          $end = (Get-Date).AddSeconds(180)
+          while (-not (Test-Path $exe) -or (Get-Process 'ss-link-Setup', 'Update', 'ss-link' -ErrorAction SilentlyContinue)) {
+            if ((Get-Date) -gt $end) { throw 'It has not been installed in time' }
+            Start-Sleep -Milliseconds 500
+          }
+          Get-FileHash setup/ss-link-Setup.exe | Format-List Hash
+
+      - name: The first game is a 3DS one
+        run: node check/windows-save.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 1
